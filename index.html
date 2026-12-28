@@ -73,6 +73,7 @@
     const defaultState = () => ({
       view: 'home',
       prevView: 'home',
+      homeFabOpen: false,
       shop: {
         name: 'Phố Quê 1990',
         domain: 'phoque1990.finan.shop',
@@ -158,7 +159,7 @@
     };
 
     const serializeShopState = () => {
-      const { view, prevView, prodFabOpen, editingProductId, ...data } = state;
+      const { view, prevView, prodFabOpen, homeFabOpen, editingProductId, ...data } = state;
       return data;
     };
 
@@ -483,6 +484,11 @@
           render();
           return;
         }
+        if (state.homeFabOpen) {
+          state.homeFabOpen = false;
+          render();
+          return;
+        }
         const target =
           state.prevView && state.prevView !== state.view
             ? state.prevView
@@ -529,6 +535,7 @@
       if (prev) state.prevView = prev;
       else if (view !== state.view) state.prevView = state.view;
       state.prodFabOpen = false;
+      state.homeFabOpen = false;
       state.view = view;
       closeOverlay();
       save({ skipCloud: true });
@@ -1666,12 +1673,22 @@
     };
 
     const renderBottomNav = () => {
-      if (['cart', 'invoice', 'productForm', 'bulkProducts'].includes(state.view)) return '';
+      if (['cart', 'invoice', 'productForm', 'bulkProducts', 'products'].includes(state.view)) return '';
       return `
+        ${state.homeFabOpen ? `<div onclick="state.homeFabOpen=false;render()" class="fixed inset-0 bg-black/40 z-30"></div>` : ''}
+        <div class="fixed bottom-20 right-4 z-40 flex flex-col items-end gap-2.5">
+          ${state.homeFabOpen ? `
+            <button onclick="state.homeFabOpen=false;go('pos')" class="px-4 py-2.5 rounded-full bg-white text-brand font-bold text-sm shadow-lg border flex items-center gap-2">🛒 Tạo đơn hàng</button>
+            <button onclick="state.homeFabOpen=false;go('pos');toast('Mở quét mã vạch trên màn Bán hàng')" class="px-4 py-2.5 rounded-full bg-white text-brand font-bold text-sm shadow-lg border flex items-center gap-2">⛶ Quét mã vạch</button>
+            <button onclick="state.homeFabOpen=false;go('customers')" class="px-4 py-2.5 rounded-full bg-white text-brand font-bold text-sm shadow-lg border flex items-center gap-2">👤+ Thêm khách hàng</button>
+            <button onclick="state.homeFabOpen=false;openProductForm(null)" class="px-4 py-2.5 rounded-full bg-white text-brand font-bold text-sm shadow-lg border flex items-center gap-2">📦 Thêm sản phẩm</button>
+            <button onclick="state.homeFabOpen=false;go('pos');toast('Lên đơn giọng nói đang sẵn sàng')" class="px-4 py-2.5 rounded-full bg-white text-brand font-bold text-sm shadow-lg border flex items-center gap-2">🎤 Lên đơn giọng nói <span class="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px]">Mới</span></button>
+          ` : ''}
+          <button onclick="state.homeFabOpen=!state.homeFabOpen;render()" aria-label="Tác vụ nhanh" class="w-14 h-14 rounded-full bg-brand text-white text-3xl font-bold shadow-lg flex items-center justify-center active:scale-95 transition-transform ${state.homeFabOpen ? 'rotate-45' : ''}">+</button>
+        </div>
         <nav class="fixed bottom-0 inset-x-0 z-30 bg-white border-t px-4 h-16 flex items-center justify-around">
           <button onclick="go('home')" class="flex flex-col items-center text-xs font-semibold ${state.view==='home'?'text-brand':'text-slate-500'}"><span class="text-xl">🏠</span><span>Trang chủ</span></button>
           <button onclick="go('cash')" class="flex flex-col items-center text-xs font-semibold ${state.view==='cash'?'text-brand':'text-slate-500'}"><span class="text-xl">⇄</span><span>Thu chi</span></button>
-          <button onclick="go('pos')" class="w-12 h-12 -mt-5 rounded-full bg-brand text-white text-2xl font-bold shadow-lg flex items-center justify-center">+</button>
           <button onclick="go('backup')" class="flex flex-col items-center text-xs font-semibold ${state.view==='backup'?'text-brand':'text-slate-500'}"><span class="text-xl">•••</span><span>Thêm</span></button>
         </nav>
       `;

@@ -425,7 +425,7 @@
       };
       attempt();
     });
-    const idbGet = (k) => idbReq(idb.transaction('kv').objectStore('kv').get(k));
+    const idbGet = (k, db = idb) => idbReq(db.transaction('kv').objectStore('kv').get(k));
     const idbPut = (k, v) => new Promise((ok, fail) => {
       const tx = idb.transaction('kv', 'readwrite');
       tx.objectStore('kv').put(v, k);
@@ -441,9 +441,11 @@
     };
     const readFallback = () => { try { return JSON.parse(localStorage.getItem(FALLBACK_KEY) || 'null'); } catch (_) { return null; } };
     let usingFallback = false;
+    let loaded = false; // chưa đọc xong dữ liệu cũ thì tuyệt đối không ghi đè
     const persist = () => {
       clearTimeout(persistTimer);
       persistTimer = null;
+      if (!loaded) return;
       if (!idb) { saveFallback(); return; }
       const failed = async () => {
         saveFallback(); // giữ ngay một bản, rồi mới thử mở lại kho (iPhone hay ngắt kho khi chuyển ứng dụng)
@@ -1675,7 +1677,7 @@
         if (!p) return toast('Sản phẩm không còn tồn tại');
         state.productFormDraft = { name: p.name, price: String(p.price), cost: String(p.cost || 0), sku: p.sku, cat: p.cat || '', addons: [], img: p.img || '', isGrayPlaceholder: !!p.isGrayPlaceholder, stock: tracksStock(p) ? String(p.stock) : '', stock0: tracksStock(p) ? String(p.stock) : '', unit: p.unit || 'Phần' };
       } else {
-        state.productFormDraft = { name: '', price: '', cost: '', sku: nextSku(), cat: cats[0] || '', addons: [], img: '', isGrayPlaceholder: false, stock: '', unit: 'Phần' };
+        state.productFormDraft = { name: '', price: '', cost: '', sku: nextSku(), cat: cats[0] || '', addons: [], img: '', isGrayPlaceholder: false, stock: '', unit: guessUnit('', cats[0]) };
       }
       go('productForm');
     };
@@ -1729,7 +1731,7 @@
 
     const addBulkRows = (count = 10) => {
       for (let i = 0; i < count; i++) {
-        state.bulkRows.push({ id: uid('br'), name: '', unit: state.bulkRows[state.bulkRows.length - 1]?.unit || 'Phần', price: '', cost: '', cat: state.bulkCatDefault || '' });
+        state.bulkRows.push({ id: uid('br'), name: '', unit: guessUnit('', state.bulkCatDefault), price: '', cost: '', cat: state.bulkCatDefault || '' });
       }
       render();
     };
@@ -1750,7 +1752,7 @@
           unit: r.unit || 'Phần', price, cost, stock: null, img: '', isGrayPlaceholder: true,
         });
       });
-      state.bulkRows = Array.from({ length: 4 }, () => ({ id: uid('br'), name: '', unit: 'Phần', price: '', cost: '', cat: state.bulkCatDefault || '' }));
+      state.bulkRows = Array.from({ length: 4 }, () => ({ id: uid('br'), name: '', unit: guessUnit('', state.bulkCatDefault), price: '', cost: '', cat: state.bulkCatDefault || '' }));
       save();
       toast(`Đã thêm ${valid.length} sản phẩm`);
       go('products');
@@ -2483,15 +2485,41 @@
       const all = [...new Set([...BASE_UNITS, cur].filter(Boolean))]; // giữ đơn vị cũ của món nếu đã lưu trước đó
       return all.map((u) => `<option value="${esc(u)}" ${u === cur ? 'selected' : ''}>${esc(u)}</option>`).join('');
     };
+    // Tự đoán đơn vị: đồ uống và chè là Ly, còn lại là Phần
+    const DRINK_NAME = /^(tra|hong tra|luc tra|o ?long|sua|nuoc|ca ?phe|cafe|coffee|bac xiu|sinh to|soda|matcha|latte|ca ?cao|yakult|yaourt|sen dua|che|da xay|coca|pepsi|sting|bia)(?![a-z])/;
+    const DRINK_CAT = /(^|[^a-z])(tra|sua|nuoc|uong|ca ?phe|cafe|sinh to|che|soda)(?![a-z])/;
+    const guessUnit = (name, cat) => (DRINK_NAME.test(stripDiacritics((name || '').trim())) || DRINK_CAT.test(stripDiacritics(cat || '')) ? 'Ly' : 'Phần');
+    const autoFormUnit = () => {
+      const d = state.productFormDraft;
+      if (state.editingProductId || d.unitSet) return; // món đã lưu thì giữ nguyên
+      d.unit = guessUnit(d.name, d.cat);
+      const el = document.getElementById('pfUnit');
+      if (el) el.value = d.unit;
+    };
+    const setBulkName = (el, id) => {
+      const row = state.bulkRows.find((r) => r.id === id);
+      if (!row) return;
+      row.name = el.value;
+      if (!row.unitSet) {
+        row.unit = guessUnit(row.name, state.bulkCatDefault);
+        const sel = el.parentElement.querySelector('select');
+        if (sel) sel.value = row.unit;
+      }
+      refreshList();
+    };
+    const setBulkCat = (cat) => {
+      state.bulkCatDefault = cat;
+      state.bulkRows.forEach((r) => { if (!r.unitSet) r.unit = guessUnit(r.name, cat); });
+      render();
+    };
     // target: 'form' hoặc mã dòng ở màn tạo hàng loạt
     const setUnit = (target, value) => {
-      if (target === 'form') state.productFormDraft.unit = value;
+      if (target === 'form') Object.assign(state.productFormDraft, { unit: value, unitSet: true });
       else {
-        const i = state.bulkRows.findIndex((r) => r.id === target);
-        if (i < 0) return;
-        state.bulkRows[i].unit = value;
-        // các dòng trống phía dưới theo luôn đơn vị vừa chọn
-        state.bulkRows.slice(i + 1).forEach((r) => { if (!(r.name || '').trim()) r.unit = value; });
+        const row = state.bulkRows.find((r) => r.id === target);
+        if (!row) return;
+        row.unit = value;
+        row.unitSet = true; // đã tự chọn thì máy không đổi lại nữa
       }
       render();
     };
@@ -2516,7 +2544,7 @@
             </div>
             <div class="space-y-3">
               <div class="font-bold text-sm">Thông tin cơ bản</div>
-              <input id="pfName" value="${esc(d.name)}" oninput="state.productFormDraft.name=this.value" placeholder="Tên sản phẩm *" class="w-full h-11 px-3 rounded-xl border text-sm" />
+              <input id="pfName" value="${esc(d.name)}" oninput="state.productFormDraft.name=this.value;autoFormUnit()" placeholder="Tên sản phẩm *" class="w-full h-11 px-3 rounded-xl border text-sm" />
             </div>
             <div class="grid grid-cols-2 gap-3">
               <label class="block text-xs font-semibold text-slate-600 space-y-1"><span>Giá bán *</span><input id="pfPrice" type="number" value="${esc(d.price)}" oninput="state.productFormDraft.price=this.value" placeholder="Giá bán *" class="w-full h-11 px-3 rounded-xl border text-sm font-bold text-brand" /></label>
@@ -2529,7 +2557,7 @@
               <div class="font-bold text-sm">Mã & Danh mục</div>
               <input id="pfSku" value="${esc(d.sku)}" oninput="state.productFormDraft.sku=this.value" placeholder="Mã sản phẩm" class="w-full h-11 px-3 rounded-xl border text-sm" />
               <div class="flex flex-wrap gap-2 pt-1">
-                ${cats.length ? cats.map((c) => `<button type="button" onclick="state.productFormDraft.cat=${jsArg(c)};render()" class="px-3 py-1.5 rounded-xl text-xs font-semibold border ${d.cat===c?'bg-emerald-50 text-brand border-brand':'bg-white'}">${esc(c)}</button>`).join('') : '<span class="text-xs text-slate-400">Chưa có danh mục (tự thêm ở tab Danh mục)</span>'}
+                ${cats.length ? cats.map((c) => `<button type="button" onclick="state.productFormDraft.cat=${jsArg(c)};autoFormUnit();render()" class="px-3 py-1.5 rounded-xl text-xs font-semibold border ${d.cat===c?'bg-emerald-50 text-brand border-brand':'bg-white'}">${esc(c)}</button>`).join('') : '<span class="text-xs text-slate-400">Chưa có danh mục (tự thêm ở tab Danh mục)</span>'}
               </div>
             </div>
           </div>
@@ -2542,15 +2570,16 @@
     };
 
     const renderBulkProducts = () => {
+      state.bulkRows.forEach((r) => { if (!r.unitSet) r.unit = guessUnit(r.name, state.bulkCatDefault); });
       const filledCount = state.bulkRows.filter((r) => (r.name || '').trim() && (parseInt(String(r.price).replace(/\D/g, ''), 10) || 0) > 0).length;
       return `
         <div class="max-w-3xl mx-auto bg-white min-h-screen sm:min-h-0 sm:my-4 sm:rounded-2xl border overflow-hidden flex flex-col">
           <div class="sticky top-0 bg-white border-b px-3 py-3 flex items-center gap-2.5"><button onclick="go('products')" class="text-xl px-1">←</button><span class="font-bold text-lg">Tạo sản phẩm hàng loạt</span></div>
-          <div class="px-3 py-2.5 flex items-center justify-between border-b text-sm"><select onchange="state.bulkCatDefault=this.value" class="h-9 px-2 rounded-xl border bg-white text-xs font-semibold"><option value="">Không có danh mục</option>${getCategories().map((c) => `<option value="${esc(c)}" ${state.bulkCatDefault === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><button onclick="state.bulkShowCost=!state.bulkShowCost;render()" class="text-brand font-bold text-xs">👁 ${state.bulkShowCost ? 'Ẩn giá vốn' : 'Hiện giá vốn'}</button></div>
+          <div class="px-3 py-2.5 flex items-center justify-between border-b text-sm"><select onchange="setBulkCat(this.value)" class="h-9 px-2 rounded-xl border bg-white text-xs font-semibold"><option value="">Không có danh mục</option>${getCategories().map((c) => `<option value="${esc(c)}" ${state.bulkCatDefault === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select><button onclick="state.bulkShowCost=!state.bulkShowCost;render()" class="text-brand font-bold text-xs">👁 ${state.bulkShowCost ? 'Ẩn giá vốn' : 'Hiện giá vốn'}</button></div>
           <div class="p-3 space-y-2.5 flex-1">
             ${state.bulkRows.map((r) => `
               <div class="grid grid-cols-12 gap-1.5 items-center">
-                <input value="${esc(r.name)}" oninput="state.bulkRows.find(x=>x.id==='${r.id}').name=this.value;refreshList()" placeholder="Tên món" class="${state.bulkShowCost ? 'col-span-4' : 'col-span-5'} h-10 px-2.5 rounded-xl border text-sm" />
+                <input value="${esc(r.name)}" oninput="setBulkName(this,'${r.id}')" placeholder="Tên món" class="${state.bulkShowCost ? 'col-span-4' : 'col-span-5'} h-10 px-2.5 rounded-xl border text-sm" />
                 <select onchange="setUnit('${r.id}',this.value)" aria-label="Đơn vị" style="text-align-last:center" class="col-span-2 h-10 px-1 rounded-xl border bg-white text-sm appearance-none">${unitOptions(r.unit || 'Phần')}</select>
                 <input value="${esc(r.price)}" oninput="state.bulkRows.find(x=>x.id==='${r.id}').price=this.value;refreshList()" inputmode="numeric" placeholder="Giá bán" class="${state.bulkShowCost ? 'col-span-2' : 'col-span-4'} h-10 px-2.5 rounded-xl border text-sm" />
                 ${state.bulkShowCost ? `<input value="${esc(r.cost)}" oninput="state.bulkRows.find(x=>x.id==='${r.id}').cost=this.value" inputmode="numeric" placeholder="Giá vốn" class="col-span-3 h-10 px-2.5 rounded-xl border text-sm" />` : ''}
@@ -2782,6 +2811,7 @@
           </div>
           <div class="bg-white rounded-2xl p-4 border space-y-2 text-xs text-slate-600">
             <div class="font-bold text-sm text-slate-900">Trạng thái bảo vệ dữ liệu 3 lớp</div>
+            <div>• Kho trên máy: <strong class="${idb ? 'text-brand' : 'text-orange-500'}">${idb ? 'Bình thường' : 'Đang dùng kho dự phòng'}</strong></div>
             <div>• Lần lưu trên máy gần nhất: <strong>${fmtIso(meta.lastSnapshotAt)}</strong></div>
             <div>• Lần tải file JSON gần nhất: <strong>${fmtIso(meta.lastExportAt)}</strong></div>
             <div>• Lần đẩy Webhook gần nhất: <strong>${fmtIso(meta.lastWebhookAt)}</strong></div>
@@ -2800,7 +2830,7 @@
             <button onclick="openRestoreModal()" class="px-4 h-11 rounded-xl border text-slate-700 font-bold text-sm">Khôi phục bản cũ</button>
             <button onclick="pushWebhookBackup(false)" class="px-4 h-11 rounded-xl bg-slate-900 text-white font-bold text-sm">Gửi Webhook ngay</button>
           </div>
-          <div class="text-center text-xs text-slate-500">Phiên bản 28.12.2026-D</div>
+          <div class="text-center text-xs text-slate-500">Phiên bản 28.12.2026-F</div>
         </div>
       `;
     };
@@ -2874,6 +2904,39 @@
       }
     };
 
+    // Gộp một bản lưu cũ hơn vào dữ liệu đang dùng: chỉ lấy phần bản đó chưa kịp đồng bộ,
+    // nhờ vậy món / đơn đã xóa không sống lại
+    const absorb = (old) => {
+      if (!old?.state) return;
+      const b = old.base;
+      const base = b?.main ? { ...b.main, orders: Object.values(b.days || {}).flatMap((d) => d.orders), cashTx: Object.values(b.days || {}).flatMap((d) => d.cash) } : null;
+      const imgs = new Map((old.state.products || []).filter((p) => realImg(p.img)).map((p) => [p.id, p.img]));
+      state.products.forEach((p) => { if (realImg(p.img)) imgs.set(p.id, p.img); });
+      const merged = mergeShared(base, pickShared(old.state), pickShared(state));
+      merged.products = merged.products.map((p) => (p.img && !realImg(p.img) && imgSig(imgs.get(p.id)) === p.img ? { ...p, img: imgs.get(p.id) } : p));
+      hydrateState({ ...state, ...merged });
+    };
+    let reconnecting = false;
+    const reconnectStore = async () => {
+      if (idb || reconnecting || persist.reopening) return;
+      reconnecting = true;
+      const db = await openIdb();
+      if (db) {
+        try {
+          // chỉ dùng kho này sau khi đã đọc và gộp xong dữ liệu cũ trong đó
+          const old = await withTimeout(idbGet('main', db), 5000);
+          absorb(old);
+          idb = db;
+          await withTimeout(idbPut('main', { savedAt: Date.now(), state, base: syncBase }), 5000);
+          localStorage.removeItem(FALLBACK_KEY);
+          usingFallback = false;
+          renderSoft();
+          if (fbSync.user) scheduleCloudPush();
+        } catch (_) { idb = null; saveFallback(); }
+      }
+      reconnecting = false;
+    };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && usingFallback) reconnectStore(); });
     const loadSaved = async () => {
       idb = await openIdb();
       let saved = null;
@@ -2882,12 +2945,10 @@
       }
       const spare = readFallback();
       if (saved?.state && spare?.state) {
-        // Có cả hai bản: gộp lại, bản lưu sau được ưu tiên khi trùng
         const [old, recent] = (spare.savedAt || 0) > (saved.savedAt || 0) ? [saved, spare] : [spare, saved];
-        hydrateState({ ...recent.state, ...mergeShared(null, pickShared(old.state), pickShared(recent.state)) });
-        const imgs = new Map(saved.state.products.filter((p) => realImg(p.img)).map((p) => [p.id, p.img]));
-        state.products.forEach((p) => { if (p.img && !realImg(p.img) && imgSig(imgs.get(p.id)) === p.img) p.img = imgs.get(p.id); });
-        syncBase = null;
+        hydrateState(recent.state);
+        syncBase = recent.base || null;
+        absorb(old);
       } else if (saved?.state || spare?.state) {
         const one = saved?.state ? saved : spare;
         hydrateState(one.state);
@@ -2897,6 +2958,8 @@
         try { await withTimeout(idbPut('main', { savedAt: Date.now(), state, base: syncBase }), 5000); localStorage.removeItem(FALLBACK_KEY); } catch (_) { idb = null; }
       }
       usingFallback = !idb;
+      loaded = true;
+      if (!idb && spare) saveFallback();
     };
     const bootError = (err) => {
       document.getElementById('app').innerHTML = `<div class="p-8 max-w-md mx-auto text-center space-y-4">
@@ -2916,7 +2979,11 @@
         }
         try { render(); } catch (_) { state.view = 'home'; render(); }
       } catch (err) { bootError(err); return; }
-      if (usingFallback) toast('⚠ Kho dữ liệu của trình duyệt chưa mở được, đang dùng kho dự phòng. Hãy đăng nhập Cloud, rồi đóng hẳn và mở lại trang.');
+      if (usingFallback) {
+        [2000, 15000, 60000, 180000].forEach((ms) => setTimeout(reconnectStore, ms));
+        // Đã có Cloud giữ dữ liệu thì không cần làm phiền
+        setTimeout(() => { if (usingFallback && !fbSync.user) toast('⚠ Máy này chưa đăng nhập Cloud. Hãy vào Thêm để đăng nhập, tránh mất dữ liệu.'); }, 12000);
+      }
       // Hai cửa sổ cùng mở trên một máy sẽ ghi đè lẫn nhau
       try {
         navigator.locks?.request('pq1990', { ifAvailable: true }, (lock) => {

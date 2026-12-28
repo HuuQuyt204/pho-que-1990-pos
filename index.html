@@ -49,7 +49,7 @@
     const BACKUP_META_KEY = 'pq1990_backup_meta_v1';
     const FB_CFG_KEY = 'pq1990_firebase_cfg_v1';
     const DEFAULT_FIREBASE_CONFIG = {
-      apiKey: 'AIzaSyDkMkT0Xb9LoOzy0J6yf1WEGzyw4Iaam54',
+      apiKey: 'AIzaSyDkMkT0Xb9LoOzy0J6yf1WEGZyw4Iaam54',
       authDomain: 'pho-que-1990.firebaseapp.com',
       projectId: 'pho-que-1990',
       storageBucket: 'pho-que-1990.firebasestorage.app',
@@ -213,16 +213,55 @@
       fbSync.pushTimer = setTimeout(() => pushToFirestore(true), 700);
     };
 
-    const pushToFirestore = async (silent = false) => {
+    const saveDailyBackupIfNeeded = async () => {
+      if (!fbSync.ready || !fbSync.user) return;
+      const todayKey = new Date().toISOString().slice(0, 10);
+      if (getBackupMeta().lastDailyBackupKey === todayKey) return;
+      const { db, setDoc, doc } = fbSync.modules;
+      try {
+        await setDoc(doc(db, 'users', fbSync.user.uid, 'backups', todayKey), {
+          savedAt: new Date().toISOString(),
+          ordersCount: state.orders.length,
+          debtsTotal: state.debts.reduce((s, d) => s + (Number(d.balance) || 0), 0),
+          data: serializeShopState(),
+        });
+        setBackupMeta({ lastDailyBackupKey: todayKey, lastDailyBackupAt: new Date().toISOString() });
+      } catch (_) {}
+    };
+
+    const pushToFirestore = async (silent = false, forceOverwrite = false) => {
       if (!fbSync.ready || !fbSync.user) {
         if (!silent) toast('Chưa đăng nhập Firebase');
         return;
       }
-      const { db, setDoc, doc } = fbSync.modules;
-      const updatedAt = new Date().toISOString();
+      const { db, getDoc, setDoc, doc } = fbSync.modules;
+      const mainRef = doc(db, 'users', fbSync.user.uid, 'shopState', 'main');
       try {
+        // Chống ghi đè ngược: kiểm tra nếu Cloud có bản mới hơn bản máy này đang biết
+        if (!forceOverwrite) {
+          const remoteSnap = await getDoc(mainRef);
+          if (remoteSnap.exists()) {
+            const remote = remoteSnap.data() || {};
+            const remoteAt = remote.updatedAt || '';
+            const knownCloudAt = fbSync.lastCloudAt || getBackupMeta().lastCloudAt || '';
+            if (remoteAt && knownCloudAt && remoteAt > knownCloudAt && remote.data) {
+              fbSync.suppressRemote = true;
+              hydrateState(remote.data);
+              save({ skipCloud: true });
+              fbSync.suppressRemote = false;
+              fbSync.lastCloudAt = remoteAt;
+              setBackupMeta({ lastCloudAt: remoteAt });
+              fbSync.status = 'Đã đồng bộ Cloud';
+              if (!silent) toast('Phát hiện bản Cloud mới hơn — đã tự kéo về để tránh mất đơn');
+              render();
+              return;
+            }
+          }
+        }
+
+        const updatedAt = new Date().toISOString();
         fbSync.status = 'Đang tải lên...';
-        await setDoc(doc(db, 'users', fbSync.user.uid, 'shopState', 'main'), {
+        await setDoc(mainRef, {
           updatedAt,
           device: navigator.userAgent.slice(0, 80),
           ordersCount: state.orders.length,
@@ -232,6 +271,7 @@
         fbSync.lastCloudAt = updatedAt;
         fbSync.status = 'Đã đồng bộ Cloud';
         setBackupMeta({ lastCloudAt: updatedAt });
+        saveDailyBackupIfNeeded();
         if (!silent) toast('Đã đồng bộ lên Firestore');
         render();
       } catch (err) {
@@ -247,7 +287,7 @@
       try {
         const snap = await getDoc(doc(db, 'users', fbSync.user.uid, 'shopState', 'main'));
         if (!snap.exists()) {
-          await pushToFirestore(true);
+          await pushToFirestore(true, true);
           return;
         }
         const remote = snap.data() || {};
@@ -260,6 +300,8 @@
           fbSync.suppressRemote = false;
           fbSync.lastCloudAt = remoteAt;
           fbSync.status = 'Đã đồng bộ Cloud';
+          setBackupMeta({ lastCloudAt: remoteAt });
+          saveDailyBackupIfNeeded();
           if (!silent) toast('Đã kéo dữ liệu mới nhất từ Cloud');
           render();
         }
@@ -320,6 +362,7 @@
               fbSync.suppressRemote = false;
               fbSync.lastCloudAt = remote.updatedAt;
               fbSync.status = 'Đã đồng bộ Cloud';
+              setBackupMeta({ lastCloudAt: remote.updatedAt });
               toast('Đã nhận cập nhật từ thiết bị khác');
               render();
             }
@@ -338,9 +381,8 @@
         const cfg = (new Function(`return (${cleaned});`))();
         if (!cfg || !cfg.apiKey || !cfg.projectId) return toast('Thiếu apiKey hoặc projectId');
         saveFirebaseConfig(cfg);
-        toast('Đã lưu cấu hình Firebase, đang khởi tạo...');
-        await initFirebaseRuntime();
-        render();
+        toast('Đã lưu cấu hình Firebase, đang tải lại...');
+        setTimeout(() => location.reload(), 500);
       } catch (_) {
         toast('Cấu hình Firebase không hợp lệ');
       }
@@ -1627,6 +1669,7 @@
             </div>
             ${fbSync.user ? `
               <div class="text-xs text-slate-600">Tài khoản: <strong>${fbSync.user.email}</strong> • Cloud: <strong>${fmtIso(fbSync.lastCloudAt || meta.lastCloudAt)}</strong></div>
+              <div class="text-[11px] text-emerald-700 font-semibold">Đã bật: Chống ghi đè ngược (3 máy) + Backup tự động theo ngày (${meta.lastDailyBackupKey || 'đang chờ'})</div>
               <div class="flex flex-wrap gap-2">
                 <button onclick="pushToFirestore(false)" class="px-3.5 h-10 rounded-xl bg-brand text-white text-xs font-bold">Đẩy lên Cloud ngay</button>
                 <button onclick="pullFromFirestore(false)" class="px-3.5 h-10 rounded-xl border border-brand text-brand text-xs font-bold">Kéo từ Cloud</button>
@@ -1648,6 +1691,7 @@
             <div>• Bản chụp tự động (khi lưu/ẩn tab): <strong>${fmtIso(meta.lastSnapshotAt)}</strong></div>
             <div>• Lần tải file JSON gần nhất: <strong>${fmtIso(meta.lastExportAt)}</strong></div>
             <div>• Lần đẩy Webhook gần nhất: <strong>${fmtIso(meta.lastWebhookAt)}</strong></div>
+            <div>• Backup lịch sử Cloud theo ngày: <strong>${meta.lastDailyBackupKey || 'Chưa tạo hôm nay'}</strong></div>
           </div>
 
           <div class="bg-white rounded-2xl p-4 border space-y-3">

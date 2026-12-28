@@ -447,6 +447,77 @@
       }
     });
 
+    // Hỗ trợ vuốt từ mép trái màn hình để quay lại trang trước (tránh xung đột với cuộn ngang)
+    (() => {
+      const EDGE_THRESHOLD = 28; // px tính từ mép trái
+      const SWIPE_MIN_DIST = 75; // px vuốt sang phải tối thiểu
+      const MAX_VERTICAL_DRIFT = 55; // px lệch dọc tối đa
+      let touchStartX = 0;
+      let touchStartY = 0;
+      let trackingSwipeBack = false;
+
+      const fallbackBackView = {
+        pos: 'home',
+        cart: 'pos',
+        invoice: 'orders',
+        orderDetail: 'orders',
+        products: 'home',
+        productForm: 'products',
+        bulkProducts: 'products',
+        debts: 'home',
+        customers: 'home',
+        cash: 'home',
+        reports: 'home',
+        backup: 'home',
+      };
+
+      const navigateBack = () => {
+        if (state.view === 'home') return;
+        const overlay = document.getElementById('overlay');
+        if (overlay && !overlay.classList.contains('hidden')) {
+          closeOverlay();
+          return;
+        }
+        if (state.prodFabOpen) {
+          state.prodFabOpen = false;
+          render();
+          return;
+        }
+        const target =
+          state.prevView && state.prevView !== state.view
+            ? state.prevView
+            : fallbackBackView[state.view] || 'home';
+        go(target, 'home');
+      };
+
+      document.addEventListener(
+        'touchstart',
+        (e) => {
+          if (!e.touches || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          trackingSwipeBack = t.clientX <= EDGE_THRESHOLD && state.view !== 'home';
+          touchStartX = t.clientX;
+          touchStartY = t.clientY;
+        },
+        { passive: true }
+      );
+
+      document.addEventListener(
+        'touchend',
+        (e) => {
+          if (!trackingSwipeBack || !e.changedTouches || !e.changedTouches.length) return;
+          trackingSwipeBack = false;
+          const t = e.changedTouches[0];
+          const dx = t.clientX - touchStartX;
+          const dy = Math.abs(t.clientY - touchStartY);
+          if (dx >= SWIPE_MIN_DIST && dy <= MAX_VERTICAL_DRIFT) {
+            navigateBack();
+          }
+        },
+        { passive: true }
+      );
+    })();
+
     const toast = (msg) => {
       const el = document.getElementById('toast');
       el.textContent = msg;
